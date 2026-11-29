@@ -321,6 +321,21 @@
         });
     }
 
+    const DGXEN_START_URL = 'https://dgxen-ai-bot.akkumsgsjshjwej.workers.dev/start';
+    async function dgxenGetStartTicket() {
+        for (let i = 1; i <= 3; i++) {
+            try {
+                const c = new AbortController();
+                const t = setTimeout(() => c.abort(), 6000);
+                const r = await fetch(DGXEN_START_URL, { method: 'POST', cache: 'no-store', signal: c.signal });
+                clearTimeout(t);
+                if (r.ok) return true;
+            } catch (e) {}
+            await new Promise((r) => setTimeout(r, 700));
+        }
+        return false;
+    }
+
     async function goToVplink() {
         const btn = document.getElementById('continueBtn');
         const note = document.getElementById('vplinkRetryNote');
@@ -350,6 +365,16 @@
                     ]);
                   }
                 } catch (eSig) {}
+                // Proof-of-start ticket: must be confirmed by the worker BEFORE leaving,
+                // otherwise /gate would bounce this person back here.
+                btn.innerText = 'SECURING…';
+                const ticketOk = await dgxenGetStartTicket();
+                if (!ticketOk) {
+                    btn.disabled = false; btn.style.opacity = ''; btn.style.cursor = '';
+                    btn.innerText = 'TRY AGAIN';
+                    if (note) { note.style.display = 'block'; note.innerText = 'Network problem — please tap again.'; }
+                    return;
+                }
                 location.href = VPLINK_URL;
                 return;
             }
