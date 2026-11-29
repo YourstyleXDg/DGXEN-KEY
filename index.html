@@ -397,6 +397,104 @@
     // wherever worker.js is actually deployed.
     const WORKER_CONSUME_URL = "https://dgxen-ai-bot.akkumsgsjshjwej.workers.dev/consume";
 
+    // ---- STREAK ELITE (client side = display + calls only; ALL streak math is in the Worker) ----
+    // Every call fails SILENT: if the Worker/streak system is unreachable or OFF, the normal
+    // key flow below behaves exactly as it did before streaks existed.
+    const STREAK_API = "https://dgxen-ai-bot.akkumsgsjshjwej.workers.dev/streak";
+    window.__accessKind = '';   // how this page earned access: token | validKey | pendingBonus | dev
+    window.__grant = null;      // one-time vplink grant (memory only, never in the URL)
+    window.__skipChoice = false;
+    async function streakPost(path, body, timeoutMs) {
+        const c = new AbortController();
+        const t = setTimeout(() => c.abort(), timeoutMs || 5000);
+        try {
+            const r = await fetch(STREAK_API + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: c.signal });
+            let j = null; try { j = await r.json(); } catch (e) {}
+            return { ok: r.ok, data: j };
+        } catch (e) { return { ok: false, data: null }; }
+        finally { clearTimeout(t); }
+    }
+    async function streakFetchState(deviceId) {
+        const r = await streakPost('/state', { deviceId: deviceId }, 4000);
+        return (r.ok && r.data && r.data.enabled) ? r.data : null;
+    }
+    function streakFmtMin(m) { m = Math.round(m); if (m < 60) return m + 'm'; const h = Math.floor(m / 60), r = m % 60; return h + 'h' + (r ? ' ' + r + 'm' : ''); }
+    function streakHoursOf(expiresAt) { return Math.round(((expiresAt - Date.now()) / 3600000) * 100) / 100; }
+    function streakCommit(deviceId) {
+        // Fire-and-forget: tick the streak after a regular key really exists.
+        try { streakPost('/commit', { deviceId: deviceId, grant: window.__grant || undefined }, 5000); } catch (e) {}
+    }
+    function streakRemoveChoiceUI() {
+        const box = document.getElementById('streakChoice'); if (box) box.remove();
+        const kb = document.querySelector('#mainContainer .key-box'); if (kb) kb.style.display = '';
+        const cb = document.getElementById('copyBtn'); if (cb) cb.style.display = '';
+        const h2 = document.querySelector('#mainContainer h2'); if (h2 && h2.dataset.orig) h2.textContent = h2.dataset.orig;
+        const p = document.querySelector('#mainContainer .card-p'); if (p && p.dataset.orig) p.textContent = p.dataset.orig;
+    }
+    function streakRenderChoiceUI(state, deviceId) {
+        const card = document.querySelector('#mainContainer .glass-card');
+        const h2 = document.querySelector('#mainContainer h2');
+        const p = document.querySelector('#mainContainer .card-p');
+        const kb = document.querySelector('#mainContainer .key-box');
+        const cb = document.getElementById('copyBtn');
+        if (!card || !h2 || !p || !kb || !cb) { window.__skipChoice = true; generateLockedKey(); return; }
+        h2.dataset.orig = h2.textContent; p.dataset.orig = p.textContent;
+        h2.textContent = 'Choose your key';
+        p.textContent = 'Day ' + state.cycleDay + ' of your streak. Take the bonus now, or save it and claim it later today.';
+        kb.style.display = 'none'; cb.style.display = 'none';
+        const base = streakFmtMin(state.baseMinutes);
+        const wrap = document.createElement('div');
+        wrap.id = 'streakChoice';
+        wrap.style.cssText = 'position:relative;z-index:2;display:flex;flex-direction:column;gap:12px;';
+        wrap.innerHTML =
+            '<button class="btn btn-success" id="skBonusBtn">STREAK BONUS &middot; ' + base + '+' + state.bonusMinutes + 'm</button>' +
+            '<button class="btn" id="skRegularBtn">REGULAR KEY &middot; ' + base + '</button>' +
+            '<div id="skChoiceMsg" style="color:var(--muted);font-size:12px;min-height:16px;">Regular now = bonus saved for later today (not valid in the last 30 min before reset).</div>';
+        card.appendChild(wrap);
+        if (window.hideBootOverlay) window.hideBootOverlay();
+        const msg = () => document.getElementById('skChoiceMsg');
+        document.getElementById('skRegularBtn').onclick = function() {
+            this.disabled = true; document.getElementById('skBonusBtn').disabled = true;
+            streakRemoveChoiceUI();
+            window.__skipChoice = true;
+            generateLockedKey();
+        };
+        document.getElementById('skBonusBtn').onclick = async function() {
+            this.disabled = true; document.getElementById('skRegularBtn').disabled = true;
+            if (msg()) msg().textContent = 'Preparing your bonus key...';
+            const r = await streakPost('/choose', { deviceId: deviceId, choice: 'bonus', grant: window.__grant }, 8000);
+            if (r.ok && r.data && r.data.ok) {
+                window.__grant = null;
+                streakRemoveChoiceUI();
+                displayKeyInfo(r.data.key, r.data.expiresAt, r.data.hours);
+            } else {
+                if (msg()) msg().textContent = 'Bonus is not available right now. Generating a regular key...';
+                setTimeout(function() { streakRemoveChoiceUI(); window.__skipChoice = true; generateLockedKey(); }, 900);
+            }
+        };
+    }
+    async function streakDoClaim(deviceId) {
+        const r = await streakPost('/claim', { deviceId: deviceId }, 8000);
+        if (r.ok && r.data && r.data.ok) { displayKeyInfo(r.data.key, r.data.expiresAt, r.data.hours); return true; }
+        return false;
+    }
+    function streakShowClaimButton(state, deviceId) {
+        if (document.getElementById('claimBonusBtn')) return;
+        const card = document.querySelector('#mainContainer .glass-card');
+        const cb = document.getElementById('copyBtn');
+        if (!card || !cb) return;
+        const b = document.createElement('button');
+        b.id = 'claimBonusBtn'; b.className = 'btn btn-success';
+        b.style.cssText = 'margin-top:12px;';
+        b.innerHTML = 'CLAIM STREAK BONUS &middot; +' + state.pendingMinutes + 'm';
+        b.onclick = async function() {
+            b.disabled = true; b.textContent = 'CLAIMING...';
+            const ok = await streakDoClaim(deviceId);
+            if (ok) b.remove(); else { b.textContent = 'BONUS NOT AVAILABLE'; }
+        };
+        cb.insertAdjacentElement('afterend', b);
+    }
+
     // ---- Admin "User coming / generating" signals (deviceRequests only) ----
     // Does NOT touch /consume, tokens, or key security. Admin listens on
     // deviceRequests and shows "User is coming" or "Generating key…".
@@ -590,6 +688,7 @@
                     const age = Date.now() - firstSeenAt;
                     if (age <= DEV_BYPASS_MAX_AGE_MS) {
                         isValidAccess = true;
+                        window.__accessKind = 'dev';
                     }
                     // Burn the secret regardless of whether it was still within
                     // the age window — either way this exact attempt consumes
@@ -639,6 +738,13 @@
                             userData.keyExpiresAt &&
                             Date.now() < userData.keyExpiresAt) {
                             isValidAccess = true;
+                            window.__accessKind = 'validKey';
+                        } else if (userData.streak && userData.streak.pendingBonusAvailable === true) {
+                            // A saved streak bonus is already-earned access: it may be claimed
+                            // without a fresh vplink visit. The Worker re-verifies it (same
+                            // streak-day, not forfeited); if that fails we show the bypass screen.
+                            isValidAccess = true;
+                            window.__accessKind = 'pendingBonus';
                         }
                     }
                 } catch (e) { /* Firebase unreachable — fall through to the token check below */ }
@@ -658,6 +764,8 @@
                     const result = await resp.json();
                     if (resp.ok && result && result.valid) {
                         isValidAccess = true;
+                        window.__accessKind = 'token';
+                        window.__grant = result.grant || null;
                     }
                 }
             } catch (e) { /* Worker unreachable — falls through to bypass screen below */ }
@@ -813,8 +921,31 @@
                     const userData = userSnap.val();
                     const now = Date.now();
 
+                    // Streak state (null when the system is OFF / unreachable -> normal flow)
+                    const sState = await streakFetchState(deviceId);
+
                     if (userData.lastGeneratedKey && userData.keyExpiresAt && now < userData.keyExpiresAt) {
                         displayKeyInfo(userData.lastGeneratedKey, userData.keyExpiresAt, expiryHours);
+                        if (sState) {
+                            if (sState.pendingAvailable) streakShowClaimButton(sState, deviceId);
+                            if (!sState.ticked) streakCommit(deviceId);
+                        }
+                        return;
+                    }
+
+                    // No valid key. A saved bonus (same streak-day) is claimed automatically.
+                    if (sState && sState.pendingAvailable) {
+                        if (await streakDoClaim(deviceId)) return;
+                    }
+                    // Access earned ONLY through a saved bonus, and the claim failed
+                    // (forfeited / already used): that is not a new key-generation event.
+                    if (window.__accessKind === 'pendingBonus') {
+                        switchScreen('bypassContainer');
+                        return;
+                    }
+                    // Fresh vplink visit + a bonus is on offer today -> let the person choose.
+                    if (sState && !window.__skipChoice && window.__grant && sState.bonusMinutes > 0 && !sState.choiceMade) {
+                        streakRenderChoiceUI(sState, deviceId);
                         return;
                     }
 
@@ -873,6 +1004,7 @@
                         }
                     }
                     displayKeyInfo(newKey, expiresAt, expiryHours);
+                    if (sState) streakCommit(deviceId);
                 } else {
                     localStorage.removeItem('dgxen_device_id');
                     location.reload();
