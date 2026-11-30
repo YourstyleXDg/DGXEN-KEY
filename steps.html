@@ -155,6 +155,28 @@
         .sk-foot { margin-top:14px; font-size:12.5px; line-height:1.5; color:var(--muted); text-align:center; }
         .sk-foot b { color:#fff; font-weight:800; }
         @media (prefers-reduced-motion: reduce) { .sk-day.cur .sk-node { animation:none; } .sk-fill { transition:none; } #skStrip.show { animation:none; } }
+
+        /* ===== STREAK STRIP v2 (engagement) ===== */
+        .sk-head { margin-bottom:6px; }
+        .sk-sub { font-size:12px; color:rgba(255,255,255,.5); margin:0 0 14px; line-height:1.4; }
+        .sk-sub b { color:#ffb020; }
+        .sk-row.sweep::after { content:""; position:absolute; top:0; bottom:0; width:40%; left:-40%; background:linear-gradient(100deg,transparent,rgba(255,255,255,.14),transparent); transform:skewX(-18deg); animation:skSweep 2.8s ease-in-out .6s 2; pointer-events:none; }
+        @keyframes skSweep { to { left:110%; } }
+        .sk-day.goal .sk-node { color:#ffb020; border-color:rgba(255,176,32,.55); background:radial-gradient(circle at 50% 35%, rgba(255,176,32,.28), #0b0f0d 70%); animation:skGift 2.6s ease-in-out infinite; }
+        .sk-day.goal .sk-lbl { color:#ffb020; }
+        @keyframes skGift { 0%,100% { transform:translateY(0) rotate(0); box-shadow:0 0 0 0 rgba(255,176,32,.0); } 50% { transform:translateY(-2px) rotate(-4deg); box-shadow:0 0 16px 2px rgba(255,176,32,.4); } }
+        .sk-day.pop .sk-node { animation:skPop .7s cubic-bezier(.22,1.6,.36,1) both; }
+        @keyframes skPop { from { transform:scale(.4); opacity:0; } to { transform:scale(1); opacity:1; } }
+        .sk-msg { margin-top:16px; padding:13px 14px; border-radius:16px; background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.08); text-align:center; }
+        .sk-msg .h { font-size:14px; font-weight:800; color:#fff; line-height:1.35; }
+        .sk-msg .h b { color:#ffb020; }
+        .sk-msg .s { font-size:12px; color:var(--muted); margin-top:3px; line-height:1.45; }
+        .sk-count { display:inline-flex; align-items:center; gap:7px; margin-top:10px; padding:7px 13px; border-radius:999px; font-size:12px; font-weight:800; font-variant-numeric:tabular-nums; background:rgba(0,255,136,.1); color:var(--accent); border:1px solid rgba(0,255,136,.25); }
+        .sk-count.risk { background:rgba(255,176,32,.12); color:#ffb020; border-color:rgba(255,176,32,.35); }
+        .sk-count.urgent { background:rgba(255,82,82,.14); color:#ff6b6b; border-color:rgba(255,82,82,.4); animation:skUrgent 1.4s ease-in-out infinite; }
+        @keyframes skUrgent { 50% { box-shadow:0 0 14px rgba(255,82,82,.45); } }
+        #skDebug { display:none; margin:0 0 16px; padding:10px 12px; border-radius:12px; background:rgba(255,82,82,.1); border:1px solid rgba(255,82,82,.3); color:#ff8a8a; font-size:12px; font-weight:700; text-align:left; word-break:break-word; position:relative; z-index:2; }
+        @media (prefers-reduced-motion: reduce) { .sk-row.sweep::after, .sk-day.goal .sk-node, .sk-count.urgent, .sk-day.pop .sk-node { animation:none; } }
     </style>
 </head>
 <body>
@@ -184,11 +206,13 @@
                 <div class="sk-title"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" style="color:#ffb020"><path fill="currentColor" d="M12 2c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.2 2 2.5C11 7 11 4.5 12 2z"/></svg>Daily streak</div>
                 <div class="sk-badge" id="skBadge"></div>
             </div>
+            <p class="sk-sub" id="skSub"></p>
             <div class="sk-row" id="skRow">
                 <div class="sk-track"><div class="sk-fill" id="skFill"></div></div>
             </div>
-            <div class="sk-foot" id="skFoot"></div>
+            <div class="sk-msg"><div class="h" id="skMsgH"></div><div class="s" id="skMsgS"></div><div class="sk-count" id="skCount" style="display:none"></div></div>
         </div>
+        <div id="skDebug"></div>
 
         <h2>Unlock Access</h2>
         <p class="card-p">To continue, click the button below to complete the first step. You will be automatically redirected to your key once finished.</p>
@@ -423,72 +447,101 @@
 </script>
 
 <script>
-// STREAK STRIP — display only. All streak math lives in the Worker (/streak/chart).
-// Fails closed: if the system is OFF or unreachable, the strip simply stays hidden.
+// STREAK STRIP v2 — display only. All streak math lives in the Worker (/streak/chart).
+// Fails closed (strip hidden) when the system is OFF / unreachable.  Add ?skdebug=1 to the URL to see why.
 (function () {
   var API = 'https://dgxen-ai-bot.akkumsgsjshjwej.workers.dev/streak/chart';
   var COLORS = ['#00ff88', '#00ff88', '#00ff88', '#ffb020', '#ffb020', '#ff9f1a', '#ff9f1a'];
-  var data = null, skew = 0;
-  function fmt(m) { m = Math.round(m); if (m <= 0) return '+0'; if (m < 60) return '+' + m + 'm'; var h = Math.floor(m / 60), r = m % 60; return '+' + h + 'h' + (r ? r + 'm' : ''); }
-  function fmtTotal(m) { m = Math.round(m); if (m < 60) return m + 'm'; var h = Math.floor(m / 60), r = m % 60; return h + 'h' + (r ? ' ' + r + 'm' : ''); }
-  function label(day) { var b = data.bonus[day - 1] || 0; return fmtTotal(data.baseMinutes) + (b > 0 ? fmt(b) : ''); }
-  function frac() {
-    var now = Date.now() + skew;
-    var f = (now - data.windowStart) / (data.windowEnd - data.windowStart);
-    return Math.max(0, Math.min(1, f));
-  }
+  var data = null, skew = 0, tick = null;
+  var GIFT = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M20 7h-2.2A3 3 0 0 0 12 5.3 3 3 0 0 0 6.2 7H4a1 1 0 0 0-1 1v3a1 1 0 0 0 1 1v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1zm-5-2a1 1 0 1 1 0 2h-2.4A2.8 2.8 0 0 1 15 5zM9 5a1 1 0 0 1 2.4 2H9a1 1 0 0 1 0-2zm2 15H6v-7h5v7zm0-9H5V9h6v2zm2 9v-7h5v7h-5zm6-9h-6V9h6v2z"/></svg>';
+  var FLAME = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 2c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.2 2 2.5C11 7 11 4.5 12 2z"/></svg>';
+  var CHECK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9.2 16.6L4.8 12.2l1.4-1.4 3 3 8.6-8.6 1.4 1.4-10 10z"/></svg>';
+  function $(id) { return document.getElementById(id); }
+  function dbg(t) { if (/[?&]skdebug=1/.test(location.search)) { var d = $('skDebug'); d.style.display = 'block'; d.textContent = 'Streak strip hidden: ' + t; } }
+  function mins(m) { m = Math.round(m); if (m < 60) return m + 'm'; var h = Math.floor(m / 60), r = m % 60; return h + 'h' + (r ? ' ' + r + 'm' : ''); }
+  function bonus(m) { return m > 0 ? '+' + mins(m) : '+0'; }
+  function now() { return Date.now() + skew; }
+  function frac() { return Math.max(0, Math.min(1, (now() - data.windowStart) / (data.windowEnd - data.windowStart))); }
+  function hms(ms) { ms = Math.max(0, ms); var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (x < 10 ? '0' : '') + x; }
+  function maxBonus() { return Math.max.apply(null, data.bonus); }
+
   function build() {
-    var row = document.getElementById('skRow');
-    var d = data.device, cur = d.cur;
-    var html = '';
+    var row = $('skRow'), d = data.device, cur = d.cur, html = '';
     for (var i = 1; i <= 7; i++) {
       var done = d.alive && (d.ticked ? i <= cur : i < cur);
       var isCur = (i === cur);
-      var cls = 'sk-day' + (done && !isCur ? ' done' : '') + (isCur ? ' cur' : '') + (isCur && !d.ticked ? ' todo' : '');
-      var inner;
-      if (isCur && d.ticked) inner = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 2c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.2 2 2.5C11 7 11 4.5 12 2z"/></svg>';
-      else if (done) inner = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9.2 16.6L4.8 12.2l1.4-1.4 3 3 8.6-8.6 1.4 1.4-10 10z"/></svg>';
-      else inner = String(i);
-      html += '<div class="' + cls + '" style="--c:' + COLORS[i - 1] + '"><div class="sk-node">' + inner + '</div><div class="sk-lbl">' + fmt(data.bonus[i - 1]) + '</div></div>';
+      var goal = (i === 7 && !done && !isCur);
+      var cls = 'sk-day' + (done && !isCur ? ' done' : '') + (isCur ? ' cur' : '') + (isCur && !d.ticked ? ' todo' : '') + (goal ? ' goal' : '') + (done && !isCur ? ' pop' : '');
+      var inner = (isCur && d.ticked) ? FLAME : done ? CHECK : goal ? GIFT : String(i);
+      html += '<div class="' + cls + '" style="--c:' + COLORS[i - 1] + ';' + (done && !isCur ? 'animation-delay:' + (i * 90) + 'ms' : '') + '"><div class="sk-node">' + inner + '</div><div class="sk-lbl">' + bonus(data.bonus[i - 1]) + '</div></div>';
     }
     row.insertAdjacentHTML('beforeend', html);
-    var badge = document.getElementById('skBadge');
-    if (d.alive && d.life >= 2) {
-      badge.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M12 2c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.2 2 2.5C11 7 11 4.5 12 2z"/></svg>' + d.life + ' day streak';
-      badge.classList.add('show');
+    if (!d.alive) row.classList.add('sweep');
+
+    var badge = $('skBadge');
+    if (d.alive && d.life >= 2) { badge.innerHTML = FLAME.replace('18', '13') + d.life + ' day streak'; badge.classList.add('show'); }
+
+    var nextDay = Math.min(7, cur + 1), nextB = data.bonus[nextDay - 1], top = maxBonus();
+    var H, S, mode;
+    if (!d.alive) {
+      mode = 'new';
+      $('skSub').innerHTML = 'Unlock once a day. <b>Every day in a row gives a bigger free bonus</b> on top of your key.';
+      H = 'Start your streak today';
+      S = 'Day 2 gives <b style="color:#ffb020">' + bonus(data.bonus[1]) + '</b> free &middot; Day 7 gives <b style="color:#ffb020">' + bonus(data.bonus[6]) + '</b> free on every key';
+    } else if (cur >= 7) {
+      mode = d.ticked ? 'done' : 'risk';
+      $('skSub').innerHTML = 'You reached the top. Keep unlocking daily to <b>stay at peak</b>.';
+      H = d.ticked ? 'Peak streak locked in' : 'Keep your peak streak alive';
+      S = 'Today\'s key: <b style="color:#ffb020">' + mins(data.baseMinutes) + bonus(data.bonus[6]) + '</b>';
+    } else if (d.ticked) {
+      mode = 'done';
+      var left = 7 - cur;
+      $('skSub').innerHTML = left + ' more day' + (left > 1 ? 's' : '') + ' to the <b>' + bonus(top) + '</b> mega bonus.';
+      H = 'Day ' + cur + ' locked in';
+      S = 'Come back tomorrow for <b style="color:#ffb020">' + bonus(nextB) + '</b> free time';
+    } else {
+      mode = 'risk';
+      $('skSub').innerHTML = 'You are on a <b>' + d.life + '-day</b> streak. Do not break it now.';
+      H = 'Unlock today to keep <b>Day ' + cur + '</b>';
+      S = 'Today\'s key: <b style="color:#ffb020">' + mins(data.baseMinutes) + bonus(data.bonus[cur - 1]) + '</b>. Miss a day and you start from Day 1.';
     }
-    var foot = document.getElementById('skFoot'), t;
-    if (!d.alive) t = 'Unlock today to start your streak &mdash; Day 2 unlocks <b>' + label(2) + '</b>';
-    else if (cur >= 7) t = 'Peak streak &mdash; today\'s key: <b>' + label(7) + '</b>. It stays at peak while you keep going.';
-    else if (d.ticked) t = 'Day ' + cur + ' done &mdash; tomorrow unlocks <b>' + label(cur + 1) + '</b>';
-    else t = 'Day ' + cur + ' &mdash; unlock today to keep your streak. Today\'s key: <b>' + label(cur) + '</b>';
-    foot.innerHTML = t;
-    document.getElementById('skStrip').classList.add('show');
-    paint();
+    $('skMsgH').innerHTML = H; $('skMsgS').innerHTML = S;
+    window.__skMode = mode;
+    $('skStrip').classList.add('show');
+    // animate the thread from 0 after first paint
+    setTimeout(paint, 250);
+    countdown();
+    tick = setInterval(countdown, 1000);
   }
   function paint() {
-    if (!data) return;
     var d = data.device, p = 0;
-    if (d.alive) {
-      if (d.ticked) p = (d.cur - 1) + (d.cur < 7 ? frac() : 0);
-      else p = Math.max(0, d.cur - 2);
-    }
-    document.getElementById('skFill').style.transform = 'scaleX(' + Math.max(0, Math.min(1, p / 6)) + ')';
+    if (d.alive) p = d.ticked ? (d.cur - 1) + (d.cur < 7 ? frac() : 0) : Math.max(0, d.cur - 2);
+    $('skFill').style.transform = 'scaleX(' + Math.max(0, Math.min(1, p / 6)) + ')';
+  }
+  function countdown() {
+    var c = $('skCount'), d = data.device, ms = data.windowEnd - now();
+    if (ms <= 0) { c.style.display = 'none'; return; }
+    if (!d.alive) { c.style.display = 'none'; return; }
+    c.style.display = 'inline-flex';
+    if (d.ticked) { c.className = 'sk-count'; c.textContent = 'Next day opens in ' + hms(ms); }
+    else { c.className = 'sk-count ' + (ms < 3 * 3600000 ? 'urgent' : 'risk'); c.textContent = 'Streak ends in ' + hms(ms); }
+    if (Math.floor(ms / 1000) % 20 === 0) paint();
   }
   function init() {
     var id = null;
     try { id = localStorage.getItem('dgxen_device_id'); } catch (e) {}
-    var c = new AbortController(), to = setTimeout(function () { c.abort(); }, 5000);
+    var c = new AbortController(), to = setTimeout(function () { c.abort(); }, 6000);
     fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: id || '' }), signal: c.signal })
-      .then(function (r) { return r.json(); })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status + ' (is the new worker deployed?)'); return r.json(); })
       .then(function (j) {
         clearTimeout(to);
-        if (!j || !j.enabled || !j.bonus || !j.device) return;
+        if (!j) return dbg('empty response');
+        if (!j.enabled) return dbg('streak system is OFF in admin (Streak Elite > Streak Settings)');
+        if (!j.bonus || !j.device) return dbg('old worker (no chart data)');
         data = j; skew = j.now - Date.now();
         build();
-        setInterval(paint, 20000);
       })
-      .catch(function () { clearTimeout(to); });
+      .catch(function (e) { clearTimeout(to); dbg('network/CORS error: ' + (e && e.message ? e.message : e)); });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
