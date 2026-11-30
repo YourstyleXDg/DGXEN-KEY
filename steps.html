@@ -130,6 +130,31 @@
         .btn .ui-icon { margin-left: 6px; }
         .btn-success .ui-icon { margin-left: 6px; }
         #expiryTextInfo .ui-icon { margin-right: 5px; color: #ffae00; }
+
+        /* ===== STREAK STRIP ===== */
+        #skStrip { display:none; margin: 2px 0 22px; position:relative; z-index:2; text-align:left; }
+        #skStrip.show { display:block; animation: skFade .6s ease both; }
+        @keyframes skFade { from { opacity:0; transform: translateY(8px); } to { opacity:1; transform:none; } }
+        .sk-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; }
+        .sk-title { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:800; letter-spacing:1.4px; text-transform:uppercase; color:rgba(255,255,255,.55); }
+        .sk-badge { display:none; align-items:center; gap:6px; padding:5px 11px; border-radius:999px; font-size:12px; font-weight:900; font-variant-numeric:tabular-nums; background:rgba(255,176,32,.14); color:#ffb020; border:1px solid rgba(255,176,32,.3); }
+        .sk-badge.show { display:inline-flex; }
+        .sk-row { position:relative; display:grid; grid-template-columns:repeat(7,1fr); align-items:start; }
+        .sk-track { position:absolute; left:calc(100%/14); right:calc(100%/14); top:17px; height:3px; border-radius:3px; background:rgba(255,255,255,.1); overflow:hidden; }
+        .sk-fill { position:absolute; inset:0; transform-origin:left center; transform:scaleX(0); border-radius:3px; background:linear-gradient(90deg,#00ff88 0%,#ffb020 60%,#ff9f1a 100%); background-size:var(--sk-bg, 100%) 100%; box-shadow:0 0 10px rgba(255,176,32,.55); transition:transform 1.2s cubic-bezier(.22,1,.36,1); will-change:transform; }
+        .sk-day { position:relative; display:flex; flex-direction:column; align-items:center; gap:7px; }
+        .sk-node { width:36px; height:36px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:900; color:rgba(255,255,255,.35); background:#0b0f0d; border:1.5px solid rgba(255,255,255,.14); position:relative; z-index:1; transition:background .4s, border-color .4s, color .4s, box-shadow .4s; }
+        .sk-node svg { display:block; }
+        .sk-day.done .sk-node { color:var(--c); background:color-mix(in srgb, var(--c) 18%, #0b0f0d); border-color:color-mix(in srgb, var(--c) 70%, transparent); }
+        .sk-day.cur .sk-node { color:var(--c); border-color:var(--c); background:color-mix(in srgb, var(--c) 22%, #0b0f0d); box-shadow:0 0 0 4px color-mix(in srgb, var(--c) 16%, transparent), 0 0 18px color-mix(in srgb, var(--c) 55%, transparent); animation: skPulse 2.2s ease-in-out infinite; }
+        .sk-day.cur.todo .sk-node { border-style:dashed; }
+        @keyframes skPulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.09); } }
+        .sk-lbl { font-size:10px; font-weight:800; color:rgba(255,255,255,.35); font-variant-numeric:tabular-nums; white-space:nowrap; }
+        .sk-day.done .sk-lbl { color:rgba(255,255,255,.7); }
+        .sk-day.cur .sk-lbl { color:var(--c); }
+        .sk-foot { margin-top:14px; font-size:12.5px; line-height:1.5; color:var(--muted); text-align:center; }
+        .sk-foot b { color:#fff; font-weight:800; }
+        @media (prefers-reduced-motion: reduce) { .sk-day.cur .sk-node { animation:none; } .sk-fill { transition:none; } #skStrip.show { animation:none; } }
     </style>
 </head>
 <body>
@@ -152,6 +177,18 @@
 
     <div class="glass-card">
         <div class="glass-glare"></div>
+
+        <!-- STREAK STRIP: always the full Day 1-7 chart (unlit for new visitors); hidden only when the system is OFF -->
+        <div id="skStrip" aria-live="polite">
+            <div class="sk-head">
+                <div class="sk-title"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" style="color:#ffb020"><path fill="currentColor" d="M12 2c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.2 2 2.5C11 7 11 4.5 12 2z"/></svg>Daily streak</div>
+                <div class="sk-badge" id="skBadge"></div>
+            </div>
+            <div class="sk-row" id="skRow">
+                <div class="sk-track"><div class="sk-fill" id="skFill"></div></div>
+            </div>
+            <div class="sk-foot" id="skFoot"></div>
+        </div>
 
         <h2>Unlock Access</h2>
         <p class="card-p">To continue, click the button below to complete the first step. You will be automatically redirected to your key once finished.</p>
@@ -385,6 +422,77 @@
     }
 </script>
 
+<script>
+// STREAK STRIP — display only. All streak math lives in the Worker (/streak/chart).
+// Fails closed: if the system is OFF or unreachable, the strip simply stays hidden.
+(function () {
+  var API = 'https://dgxen-ai-bot.akkumsgsjshjwej.workers.dev/streak/chart';
+  var COLORS = ['#00ff88', '#00ff88', '#00ff88', '#ffb020', '#ffb020', '#ff9f1a', '#ff9f1a'];
+  var data = null, skew = 0;
+  function fmt(m) { m = Math.round(m); if (m <= 0) return '+0'; if (m < 60) return '+' + m + 'm'; var h = Math.floor(m / 60), r = m % 60; return '+' + h + 'h' + (r ? r + 'm' : ''); }
+  function fmtTotal(m) { m = Math.round(m); if (m < 60) return m + 'm'; var h = Math.floor(m / 60), r = m % 60; return h + 'h' + (r ? ' ' + r + 'm' : ''); }
+  function label(day) { var b = data.bonus[day - 1] || 0; return fmtTotal(data.baseMinutes) + (b > 0 ? fmt(b) : ''); }
+  function frac() {
+    var now = Date.now() + skew;
+    var f = (now - data.windowStart) / (data.windowEnd - data.windowStart);
+    return Math.max(0, Math.min(1, f));
+  }
+  function build() {
+    var row = document.getElementById('skRow');
+    var d = data.device, cur = d.cur;
+    var html = '';
+    for (var i = 1; i <= 7; i++) {
+      var done = d.alive && (d.ticked ? i <= cur : i < cur);
+      var isCur = (i === cur);
+      var cls = 'sk-day' + (done && !isCur ? ' done' : '') + (isCur ? ' cur' : '') + (isCur && !d.ticked ? ' todo' : '');
+      var inner;
+      if (isCur && d.ticked) inner = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 2c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.2 2 2.5C11 7 11 4.5 12 2z"/></svg>';
+      else if (done) inner = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M9.2 16.6L4.8 12.2l1.4-1.4 3 3 8.6-8.6 1.4 1.4-10 10z"/></svg>';
+      else inner = String(i);
+      html += '<div class="' + cls + '" style="--c:' + COLORS[i - 1] + '"><div class="sk-node">' + inner + '</div><div class="sk-lbl">' + fmt(data.bonus[i - 1]) + '</div></div>';
+    }
+    row.insertAdjacentHTML('beforeend', html);
+    var badge = document.getElementById('skBadge');
+    if (d.alive && d.life >= 2) {
+      badge.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M12 2c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2 1-3.5 2-4.5.3 1.5 1 2.2 2 2.5C11 7 11 4.5 12 2z"/></svg>' + d.life + ' day streak';
+      badge.classList.add('show');
+    }
+    var foot = document.getElementById('skFoot'), t;
+    if (!d.alive) t = 'Unlock today to start your streak &mdash; Day 2 unlocks <b>' + label(2) + '</b>';
+    else if (cur >= 7) t = 'Peak streak &mdash; today\'s key: <b>' + label(7) + '</b>. It stays at peak while you keep going.';
+    else if (d.ticked) t = 'Day ' + cur + ' done &mdash; tomorrow unlocks <b>' + label(cur + 1) + '</b>';
+    else t = 'Day ' + cur + ' &mdash; unlock today to keep your streak. Today\'s key: <b>' + label(cur) + '</b>';
+    foot.innerHTML = t;
+    document.getElementById('skStrip').classList.add('show');
+    paint();
+  }
+  function paint() {
+    if (!data) return;
+    var d = data.device, p = 0;
+    if (d.alive) {
+      if (d.ticked) p = (d.cur - 1) + (d.cur < 7 ? frac() : 0);
+      else p = Math.max(0, d.cur - 2);
+    }
+    document.getElementById('skFill').style.transform = 'scaleX(' + Math.max(0, Math.min(1, p / 6)) + ')';
+  }
+  function init() {
+    var id = null;
+    try { id = localStorage.getItem('dgxen_device_id'); } catch (e) {}
+    var c = new AbortController(), to = setTimeout(function () { c.abort(); }, 5000);
+    fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: id || '' }), signal: c.signal })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        clearTimeout(to);
+        if (!j || !j.enabled || !j.bonus || !j.device) return;
+        data = j; skew = j.now - Date.now();
+        build();
+        setInterval(paint, 20000);
+      })
+      .catch(function () { clearTimeout(to); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
 </body>
 </html>
 
